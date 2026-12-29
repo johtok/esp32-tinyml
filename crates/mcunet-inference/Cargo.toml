@@ -5,4 +5,9 @@ edition = "2021"
 license = "MIT"
 description = "no_std INT8 inference for MIT HAN Lab's MCUNet-in4 image classifier"
 repository = "https://github.com/johtok/esp32-tinyml"
-include = ["src/**", "model/*.bin", "tools/*.py", "README.md", "LICENSE*"]
+include = ["src/**", "model/**/*.bin", "tools/*.py", "README.md", "LICENSE*"]
+
+[features]
+input32 = []
+input48 = []
+input64 = []

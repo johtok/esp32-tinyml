@@ -1,9 +1,18 @@
 #![no_std]
 //! Fixed-graph, heap-free INT8 execution of the public MCUNet-in4 checkpoint.
 
+#[cfg(any(
+    all(feature = "input32", feature = "input48"),
+    all(feature = "input32", feature = "input64"),
+    all(feature = "input48", feature = "input64")
+))]
+compile_error!("select exactly one alternative input size, or none for 160x160");
+#[cfg_attr(feature = "input32", path = "graph32.rs")]
+#[cfg_attr(feature = "input48", path = "graph48.rs")]
+#[cfg_attr(feature = "input64", path = "graph64.rs")]
 mod graph;
 pub use graph::{ARENA_BYTES, OUTPUT_SCALE, OUTPUT_ZERO_POINT, PARAMETERS, WEIGHT_BYTES};
-pub const SIDE: usize = 160;
+pub const SIDE: usize = graph::INPUT_T.1;
 pub const INPUT_BYTES: usize = SIDE * SIDE * 3;
 pub const CLASSES: usize = 1000;
 
@@ -74,7 +83,7 @@ impl Dot for Scalar {
 }
 
 /// Convert interleaved RGB bytes to the model's signed input representation.
-/// The caller must resize and center-crop the image to 160×160 first.
+/// The caller must resize and center-crop the image to `SIDE` × `SIDE` first.
 pub fn quantize_rgb(rgb: &[u8; INPUT_BYTES], out: &mut [i8; INPUT_BYTES]) {
     for (dst, &src) in out.iter_mut().zip(rgb) {
         *dst = (i16::from(src) - 128) as i8;
@@ -535,8 +544,24 @@ mod tests {
 
     #[test]
     fn lite_rt_reference() {
-        let golden_inputs = include_bytes!("../model/test-input.bin");
-        let golden_outputs = include_bytes!("../model/test-output.bin");
+        let (golden_inputs, golden_outputs): (&[u8], &[u8]) = match SIDE {
+            32 => (
+                include_bytes!("../model/32/test-input.bin"),
+                include_bytes!("../model/32/test-output.bin"),
+            ),
+            48 => (
+                include_bytes!("../model/48/test-input.bin"),
+                include_bytes!("../model/48/test-output.bin"),
+            ),
+            64 => (
+                include_bytes!("../model/64/test-input.bin"),
+                include_bytes!("../model/64/test-output.bin"),
+            ),
+            _ => (
+                include_bytes!("../model/test-input.bin"),
+                include_bytes!("../model/test-output.bin"),
+            ),
+        };
         let mut arena = std::vec![0; ARENA_BYTES];
         let mut input = [0i8; INPUT_BYTES];
         for (raw, expected) in golden_inputs

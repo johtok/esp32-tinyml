@@ -40,6 +40,32 @@ python vision_usb.py "$P" --bench vendor-dual --fixtures tools/vision-stress
 
 The `s3-vision-vendor` and `s3-vision-cache64` targets are the 32 KB/32 B and 64 KB/32 B cache controls. Hardware values can be confirmed with `--info`. The startup cache experiment is for this bare-metal S3 linker layout; do not copy it into other firmware without checking its RAM layout.
 
+## Sub-100 ms experiment: same weights, smaller input
+
+All four builds use the byte-identical **1,721,936-parameter** packed model. The reduced-input graphs resize intermediate tensors and the final global-average window; they **do not** fine-tune or recalibrate the checkpoint.
+
+| RGB input | MACs | S3 inference median | USB round-trip median | Top-1 / top-5 on the same 200 labeled images |
+|---|---:|---:|---:|---:|
+| 160×160 | 125.9M | 635.8 ms | 788.3 ms | 65.0% / 88.5% |
+| 64×64 | 20.4M | 188.0 ms | 213.8 ms | 23.5% / 51.0% |
+| 48×48 | 13.4M | 160.5 ms | 175.8 ms | 17.0% / 34.0% |
+| 32×32 | 5.34M | 77.3 ms | 84.6 ms | 5.0% / 12.0% |
+
+For each smaller profile, all 1,000 scores matched the **same-resolution** LiteRT model on ten stress cases. The 32×32 numbers use normal requests, repeated three times over ten distinct inputs (30 runs; device range 77.29–77.43 ms). Timings exclude image capture, decoding and resizing. The labeled check is a balanced 20-per-class sample of the 160 px Imagenette validation subset, scored against **all 1,000 head classes**, not a 10-way restricted head. This is not a full ImageNet accuracy estimate. The 32×32 build meets the speed target but is not a useful drop-in replacement; the full-resolution firmware was restored.
+
+```bash
+# Build and flash this separate experimental image to test the fast profile.
+./build-firmware.sh s3-vision-fast32
+python vision_usb.py "$P" --side 32
+# Reproduce the labeled quality comparison (in a venv with numpy, tflite,
+# ai-edge-litert, pyarrow and Pillow):
+hf download ShaomuTan/imagenette --repo-type dataset --revision 346d1085bd523f95af20b2c12b5fcd6b49142579 \
+  160px/validation-00000-of-00001.parquet --local-dir tools/imagenette
+python crates/mcunet-inference/tools/eval_imagenette.py in4.tflite tools/imagenette/160px/validation-00000-of-00001.parquet
+```
+
+A useful sub-100 ms classifier should be trained or distilled at its deployment resolution on the intended classes, then tested on held-out task images. The current uncompressed 160×160 USB transfer alone adds about 150 ms, so even radically faster inference would not make this transport sub-100 ms end to end at full resolution.
+
 ## Earlier S3 vision profile (160×160 MCUNet-in4)
 
 | On-board stage | Profiled baseline | Channel tiling + SIMD-aligned filters |

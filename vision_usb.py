@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send 160×160 RGB to the ESP32-S3. Optionally compare to the bundled LiteRT fixtures."""
+"""Send a square RGB input to the ESP32-S3 and optionally compare to LiteRT."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -8,15 +8,13 @@ from statistics import median
 import time
 import serial
 
-SIZE = 160 * 160 * 3
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('port')
-    p.add_argument('image', nargs='?', type=Path, help='160×160 interleaved unsigned RGB raw file')
-    p.add_argument('--fixtures', type=Path,
-                   default=Path(__file__).parent / 'crates' / 'mcunet-inference' / 'model')
+    p.add_argument('image', nargs='?', type=Path, help='interleaved unsigned RGB raw file')
+    p.add_argument('--side', type=int, choices=(32, 48, 64, 160), default=160,
+                   help='input side matching the flashed firmware')
+    p.add_argument('--fixtures', type=Path)
     p.add_argument('--profile', action='store_true', help='Request per-operator timings')
     p.add_argument('--bench', choices=('scalar', 'flash', 'dual', 'vendor', 'vendor-dual'))
     p.add_argument('--repeat', type=int, default=1)
@@ -29,6 +27,12 @@ def main():
     magic = b'MCU' + (modes[args.bench] if args.bench else b'P' if profile else b'4')
     profile_end = 1008 + (81 * 5 if profile else 0)
     expected_size = profile_end + (24 if args.bench else 0)
+    size = args.side * args.side * 3
+    fixtures = args.fixtures
+    if fixtures is None:
+        fixtures = Path(__file__).parent / 'crates' / 'mcunet-inference' / 'model'
+        if args.side != 160:
+            fixtures /= str(args.side)
     samples = []
     end_to_end = []
     parity = True
@@ -53,16 +57,16 @@ def main():
         return
     if args.image:
         raw = args.image.read_bytes()
-        if len(raw) != SIZE:
-            p.error(f'raw RGB input must be {SIZE} bytes')
+        if len(raw) != size:
+            p.error(f'raw RGB input must be {size} bytes for {args.side}×{args.side}')
         tests = [(raw, None)]
     else:
-        raw = (args.fixtures / 'test-input.bin').read_bytes()
-        expected = (args.fixtures / 'test-output.bin').read_bytes()
-        n, remainder = divmod(len(raw), SIZE)
+        raw = (fixtures / 'test-input.bin').read_bytes()
+        expected = (fixtures / 'test-output.bin').read_bytes()
+        n, remainder = divmod(len(raw), size)
         assert n and not remainder and len(expected) == n * 1000
         flip_sign = bytes(i ^ 128 for i in range(256))
-        tests = [(raw[i*SIZE:(i+1)*SIZE].translate(flip_sign), expected[i*1000:(i+1)*1000]) for i in range(n)]
+        tests = [(raw[i*size:(i+1)*size].translate(flip_sign), expected[i*1000:(i+1)*1000]) for i in range(n)]
     with serial.Serial(args.port, 115200, timeout=.5, write_timeout=20, exclusive=True) as conn:
         time.sleep(1)
         conn.read(4096)
