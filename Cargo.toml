@@ -18,6 +18,7 @@ vision = ["s3-psram", "dep:tinyml-mcunet"]
 vision-vendor = ["vision"]
 vision-cache64 = ["vision"]
 vision-cacheline64 = ["vision-cache64"]
+vision-polygeist = ["vision-vendor", "vision-cacheline64"]
 
 [dependencies]
 esp32-crnn = { package = "tinyml-crnn", path = "crates/crnn-inference" }

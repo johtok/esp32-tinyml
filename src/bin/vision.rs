@@ -8,6 +8,10 @@ use tinyml_mcunet::{
 };
 #[path = "vision/measure.rs"]
 mod measure;
+#[cfg(feature = "vision-polygeist")]
+mod compiled_add {
+    include!(concat!(env!("OUT_DIR"), "/residual.rs"));
+}
 use esp_hal::system::{CpuControl, Stack};
 static mut APP_STACK: Stack<16384> = Stack::new();
 const PROFILE_LEN: usize = 8 + CLASSES + 5 * OPERATOR_COUNT;
@@ -15,7 +19,11 @@ const BENCH_LEN: usize = PROFILE_LEN + 4 * measure::COUNTERS;
 
 // 4 normal, P profile, S scalar, F flash weights, D dual Rust,
 // V single-core mixed ESP-NN/Rust, B dual-core mixed ESP-NN/Rust.
-const MODES: &[u8] = b"4PSFDVB";
+const MODES: &[u8] = if cfg!(feature = "vision-polygeist") {
+    b"4PSFDVBHL"
+} else {
+    b"4PSFDVB"
+};
 
 // The S3 HAL/linker leaves 0x3fcf0000..0x3fd00000 out of the application's
 // static RAM, so this experiment can grow D-cache without moving app data.
@@ -153,8 +161,8 @@ fn main() -> ! {
             }
             i = 0;
             let fast_default = mode == b'4' && cfg!(feature = "vision-vendor");
-            let dual = matches!(mode, b'D' | b'B') || fast_default;
-            let vendor = matches!(mode, b'V' | b'B') || fast_default;
+            let dual = matches!(mode, b'D' | b'B' | b'H' | b'L') || fast_default;
+            let vendor = matches!(mode, b'V' | b'B' | b'H' | b'L') || fast_default;
             if dual && worker.is_none() {
                 // The worker is launched once and the guard lives as long as main.
                 let stack = unsafe { &mut *core::ptr::addr_of_mut!(APP_STACK) };
@@ -180,6 +188,17 @@ fn main() -> ! {
                 b'4' => {
                     run_dispatched(tmp, model, |w| measure::execute(w, dual, vendor), |_, _| {})
                 }
+                #[cfg(feature = "vision-polygeist")]
+                b'H' | b'L' => tinyml_mcunet::run_with_residual(
+                    tmp,
+                    model,
+                    |w| measure::execute(w, dual, vendor),
+                    |a| {
+                        assert!(compiled_add::residual(mode, a));
+                        true
+                    },
+                    trace,
+                ),
                 _ => run_dispatched(tmp, model, |w| measure::execute(w, dual, vendor), trace),
             }
             .unwrap();

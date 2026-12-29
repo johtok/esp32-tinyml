@@ -332,7 +332,29 @@ pub struct SpatialWork<'a> {
 pub fn run_dispatched<'a>(
     arena: &'a mut [i8],
     weights: &[u8; WEIGHT_BYTES],
+    execute: impl FnMut(ConvWork<'_>),
+    completed: impl FnMut(usize, OperatorKind),
+) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
+    run_with_residual(arena, weights, execute, |_| false, completed)
+}
+
+/// One elementwise residual addition with the original LiteRT quantization.
+pub struct AddWork<'a> {
+    pub index: usize,
+    pub a: &'a [i8],
+    pub b: &'a [i8],
+    pub output: &'a mut [i8],
+    /// Per tensor: (multiplier, shift, zero point), ordered as a, b, output.
+    pub quant: [(i32, i32, i32); 3],
+}
+
+/// Like `run_dispatched`, with an optional exact residual-add backend.
+/// Return true only if all output elements have been written.
+pub fn run_with_residual<'a>(
+    arena: &'a mut [i8],
+    weights: &[u8; WEIGHT_BYTES],
     mut execute: impl FnMut(ConvWork<'_>),
+    mut residual: impl FnMut(&mut AddWork<'_>) -> bool,
     mut completed: impl FnMut(usize, OperatorKind),
 ) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
     if arena.len() < ARENA_BYTES {
@@ -369,10 +391,19 @@ pub fn run_dispatched<'a>(
             }
             Op::Add(a, b, c, ref x) => {
                 let (a, b, dst) = buffers(arena, a, b, c);
-                for ((&a, &b), dst) in a.iter().zip(b).zip(dst) {
-                    let a = mul_q((i32::from(a) - x.a.2) << 20, x.a.0, x.a.1);
-                    let b = mul_q((i32::from(b) - x.b.2) << 20, x.b.0, x.b.1);
-                    *dst = clamp(mul_q(a + b, x.out.0, x.out.1) + x.out.2, -128, 127);
+                let mut work = AddWork {
+                    index,
+                    a,
+                    b,
+                    output: dst,
+                    quant: [x.a, x.b, x.out],
+                };
+                if !residual(&mut work) {
+                    for ((&a, &b), dst) in a.iter().zip(b).zip(work.output) {
+                        let a = mul_q((i32::from(a) - x.a.2) << 20, x.a.0, x.a.1);
+                        let b = mul_q((i32::from(b) - x.b.2) << 20, x.b.0, x.b.1);
+                        *dst = clamp(mul_q(a + b, x.out.0, x.out.1) + x.out.2, -128, 127);
+                    }
                 }
             }
             Op::Average(a, b) => {

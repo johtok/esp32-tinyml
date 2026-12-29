@@ -8,6 +8,26 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_VISION_VENDOR").is_some() {
         build_vendor();
     }
+    if std::env::var_os("CARGO_FEATURE_VISION_POLYGEIST").is_some() {
+        let out = std::env::var("OUT_DIR").unwrap();
+        let ok = std::process::Command::new("bash")
+            .args(["experiments/polygeist/emit.sh", &out])
+            .status()
+            .expect("run Polygeist experiment compiler")
+            .success();
+        assert!(ok, "Polygeist experiment build failed");
+        for path in [
+            "experiments/polygeist/emit.sh",
+            "experiments/polygeist/generate.py",
+            "crates/mcunet-inference/src/graph.rs",
+        ] {
+            println!("cargo::rerun-if-changed={path}");
+        }
+        println!("cargo::rerun-if-env-changed=CGEIST");
+        println!("cargo::rerun-if-env-changed=ESP_CLANG");
+        println!("cargo::rustc-link-search=native={out}");
+        println!("cargo::rustc-link-lib=static=vision_polygeist");
+    }
 }
 
 fn build_vendor() {

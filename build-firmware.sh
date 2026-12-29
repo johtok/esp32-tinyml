@@ -6,11 +6,12 @@ profile=${1:?select c3, s3, or s3-vision}
 bin=firmware
 case "$profile" in
   c3) chip=c3; target=riscv32imc-unknown-none-elf; feature=c3; size=4 ;;
-  s3|s3-vision|s3-vision-vendor|s3-vision-cache64|s3-vision-cacheline64|s3-vision-fast32|s3-vision-fast48|s3-vision-fast64) chip=s3; target=xtensa-esp32s3-none-elf; feature=s3-psram; size=8
+  s3|s3-vision|s3-vision-vendor|s3-vision-cache64|s3-vision-cacheline64|s3-vision-polygeist|s3-vision-fast32|s3-vision-fast48|s3-vision-fast64) chip=s3; target=xtensa-esp32s3-none-elf; feature=s3-psram; size=8
       if [[ $profile == s3-vision* ]]; then feature=vision; bin=vision-firmware; fi
       if [[ $profile == s3-vision-vendor ]]; then feature=vision-vendor; fi
       if [[ $profile == s3-vision-cache64 ]]; then feature=vision-vendor,vision-cache64; fi
       if [[ $profile == s3-vision-cacheline64 ]]; then feature=vision-vendor,vision-cacheline64; fi
+      if [[ $profile == s3-vision-polygeist ]]; then feature=vision-polygeist; fi
       if [[ $profile == s3-vision-fast* ]]; then feature="vision-vendor,vision-cacheline64,tinyml-mcunet/input${profile#s3-vision-fast}"; fi
       export ESP_HAL_CONFIG_PSRAM_MODE=octal
       export CARGO_PROFILE_RELEASE_LTO=off

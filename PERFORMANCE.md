@@ -40,6 +40,10 @@ python vision_usb.py "$P" --bench vendor-dual --fixtures tools/vision-stress
 
 The `s3-vision-vendor` and `s3-vision-cache64` targets are the 32 KB/32 B and 64 KB/32 B cache controls. Hardware values can be confirmed with `--info`. The startup cache experiment is for this bare-metal S3 linker layout; do not copy it into other firmware without checking its RAM layout.
 
+## Polygeist experiment: no input or accuracy tradeoff
+
+At 160×160, using Polygeist for all ten residual adds gave **614.00 ms** per image versus **636.22 ms** with the existing Rust adds. The same specialized C sent directly to Espressif Clang gave **609.17 ms**. All three produced exact LiteRT logits. The fixed-shape specialization helped more than the choice of frontend. See the [experiment, toolchain pins and reproduction](experiments/polygeist/README.md).
+
 ## Sub-100 ms experiment: same weights, smaller input
 
 All four builds use the byte-identical **1,721,936-parameter** packed model. The reduced-input graphs resize intermediate tensors and the final global-average window; they **do not** fine-tune or recalibrate the checkpoint.
