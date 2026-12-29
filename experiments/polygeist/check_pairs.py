@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exhaustive signed-byte residual check for both host-compiled C variants."""
+"""Exhaustive signed-byte residual check for host-compiled kernels."""
 import argparse
 import ctypes
 from pathlib import Path
@@ -18,13 +18,15 @@ def mulq(v, m, shift):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('out', type=Path, help='emit.sh output with host-compiled shared libraries added')
+    p.add_argument('--rust-mlir', action='store_true', help='check the three Rust variants instead of C')
     args = p.parse_args()
     spec = (args.out / 'residual.c').read_text()
     lhs = np.repeat(np.arange(-128, 128, dtype=np.int64), 256)
     rhs = np.tile(np.arange(-128, 128, dtype=np.int64), 256)
     kernels = re.findall(r'^RESIDUAL\((\d+), (\d+), (.+)\)$', spec, re.M)
     assert len(kernels) == 10
-    for backend in ('clang', 'polygeist'):
+    backends = ('rustc', 'rust_llvm', 'rust_mlir') if args.rust_mlir else ('clang', 'polygeist')
+    for backend in backends:
         lib = ctypes.CDLL(str((args.out / f'{backend}-host.so').resolve()))
         for i, size, row in kernels:
             n = int(size)

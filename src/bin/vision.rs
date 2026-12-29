@@ -19,7 +19,9 @@ const BENCH_LEN: usize = PROFILE_LEN + 4 * measure::COUNTERS;
 
 // 4 normal, P profile, S scalar, F flash weights, D dual Rust,
 // V single-core mixed ESP-NN/Rust, B dual-core mixed ESP-NN/Rust.
-const MODES: &[u8] = if cfg!(feature = "vision-polygeist") {
+const MODES: &[u8] = if cfg!(feature = "vision-rust-mlir") {
+    b"4PSFDVBHLREM"
+} else if cfg!(feature = "vision-polygeist") {
     b"4PSFDVBHL"
 } else {
     b"4PSFDVB"
@@ -161,8 +163,9 @@ fn main() -> ! {
             }
             i = 0;
             let fast_default = mode == b'4' && cfg!(feature = "vision-vendor");
-            let dual = matches!(mode, b'D' | b'B' | b'H' | b'L') || fast_default;
-            let vendor = matches!(mode, b'V' | b'B' | b'H' | b'L') || fast_default;
+            let compiled = matches!(mode, b'H' | b'L' | b'R' | b'E' | b'M');
+            let dual = matches!(mode, b'D' | b'B') || compiled || fast_default;
+            let vendor = matches!(mode, b'V' | b'B') || compiled || fast_default;
             if dual && worker.is_none() {
                 // The worker is launched once and the guard lives as long as main.
                 let stack = unsafe { &mut *core::ptr::addr_of_mut!(APP_STACK) };
@@ -189,7 +192,7 @@ fn main() -> ! {
                     run_dispatched(tmp, model, |w| measure::execute(w, dual, vendor), |_, _| {})
                 }
                 #[cfg(feature = "vision-polygeist")]
-                b'H' | b'L' => tinyml_mcunet::run_with_residual(
+                _ if compiled => tinyml_mcunet::run_with_residual(
                     tmp,
                     model,
                     |w| measure::execute(w, dual, vendor),

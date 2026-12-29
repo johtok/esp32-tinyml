@@ -42,7 +42,7 @@ The `s3-vision-vendor` and `s3-vision-cache64` targets are the 32 KB/32 B and 64
 
 ## Polygeist experiment: no input or accuracy tradeoff
 
-At 160×160, using Polygeist for all ten residual adds gave **614.00 ms** per image versus **636.22 ms** with the existing Rust adds. The same specialized C sent directly to Espressif Clang gave **609.17 ms**. All three produced exact LiteRT logits. The fixed-shape specialization helped more than the choice of frontend. See the [experiment, toolchain pins and reproduction](experiments/polygeist/README.md).
+At 160×160, using Polygeist for all ten residual adds gave **614.00 ms** per image versus **636.22 ms** with the existing Rust adds. The same specialized C sent directly to Espressif Clang gave **609.17 ms**. All three produced exact LiteRT logits. The fixed-shape specialization helped more than the choice of frontend. A follow-up using fixed-shape Rust measured **606.54 ms** directly from `rustc`, **607.69 ms** when lowering its LLVM IR with Espressif LLVM, and **607.72 ms** after a Rust IR → MLIR → LLVM IR round trip; the last two emitted identical instruction bytes and literals. See the [experiment, toolchain pins and reproduction](experiments/polygeist/README.md).
 
 ## Sub-100 ms experiment: same weights, smaller input
 

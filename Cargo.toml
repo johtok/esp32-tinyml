@@ -19,6 +19,7 @@ vision-vendor = ["vision"]
 vision-cache64 = ["vision"]
 vision-cacheline64 = ["vision-cache64"]
 vision-polygeist = ["vision-vendor", "vision-cacheline64"]
+vision-rust-mlir = ["vision-polygeist"]
 
 [dependencies]
 esp32-crnn = { package = "tinyml-crnn", path = "crates/crnn-inference" }

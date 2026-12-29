@@ -15,15 +15,16 @@ def main():
     p.add_argument('--side', type=int, choices=(32, 48, 64, 160), default=160,
                    help='input side matching the flashed firmware')
     p.add_argument('--fixtures', type=Path)
+    modes = {'scalar': b'S', 'flash': b'F', 'dual': b'D', 'vendor': b'V', 'vendor-dual': b'B',
+             'clang-add': b'H', 'polygeist-add': b'L',
+             'rustc-add': b'R', 'rust-llvm-add': b'E', 'rust-mlir-add': b'M'}
     p.add_argument('--profile', action='store_true', help='Request per-operator timings')
-    p.add_argument('--bench', choices=('scalar', 'flash', 'dual', 'vendor', 'vendor-dual', 'clang-add', 'polygeist-add'))
+    p.add_argument('--bench', choices=tuple(modes))
     p.add_argument('--repeat', type=int, default=1)
     p.add_argument('--info', action='store_true', help='Read CPU/cache/PSRAM info and cold streaming read timings')
     args = p.parse_args()
     if args.repeat < 1:
         p.error('--repeat must be positive')
-    modes = {'scalar': b'S', 'flash': b'F', 'dual': b'D', 'vendor': b'V', 'vendor-dual': b'B',
-             'clang-add': b'H', 'polygeist-add': b'L'}
     profile = args.profile or args.bench
     magic = b'MCU' + (modes[args.bench] if args.bench else b'P' if profile else b'4')
     profile_end = 1008 + (81 * 5 if profile else 0)
@@ -112,11 +113,12 @@ def main():
                       for i, (k, us) in sorted(enumerate(times), key=lambda x: -x[1][1])[:5]))
             if args.bench:
                 c0, c1, pw, dw, split, rgb = struct.unpack_from('<6I', response, off+profile_end)
-                if args.bench in ('vendor', 'vendor-dual', 'clang-add', 'polygeist-add') and not (pw and dw):
+                backend = modes[args.bench]
+                if backend in (b'V', b'B', b'H', b'L', b'R', b'E', b'M') and not (pw and dw):
                     raise RuntimeError('vendor kernels did not run; flash a vendor-enabled image')
-                if args.bench in ('dual', 'vendor-dual', 'clang-add', 'polygeist-add') and not (split and c1):
+                if backend in (b'D', b'B', b'H', b'L', b'R', b'E', b'M') and not (split and c1):
                     raise RuntimeError('second core did not execute a convolution')
-                if args.bench in ('dual', 'vendor', 'vendor-dual', 'clang-add', 'polygeist-add'):
+                if backend not in (b'S', b'F'):
                     print(f'  conv core0={c0/1000:.1f} ms core1={c1/1000:.1f} ms; split={split}; '
                           f'vendor pointwise jobs={pw}, depthwise jobs={dw}, RGB stem jobs={rgb}', flush=True)
     print(f'{args.bench or ("Rust SIMD profile" if args.profile else "default firmware")}: n={len(samples)}, median={median(samples):.2f} ms, '

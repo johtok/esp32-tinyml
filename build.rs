@@ -10,14 +10,19 @@ fn main() {
     }
     if std::env::var_os("CARGO_FEATURE_VISION_POLYGEIST").is_some() {
         let out = std::env::var("OUT_DIR").unwrap();
-        let ok = std::process::Command::new("bash")
-            .args(["experiments/polygeist/emit.sh", &out])
+        let mut compiler = std::process::Command::new("bash");
+        compiler.args(["experiments/polygeist/emit.sh", &out]);
+        if std::env::var_os("CARGO_FEATURE_VISION_RUST_MLIR").is_some() {
+            compiler.arg("--rust-mlir");
+        }
+        let ok = compiler
             .status()
             .expect("run Polygeist experiment compiler")
             .success();
         assert!(ok, "Polygeist experiment build failed");
         for path in [
             "experiments/polygeist/emit.sh",
+            "experiments/polygeist/emit-rust-mlir.sh",
             "experiments/polygeist/generate.py",
             "crates/mcunet-inference/src/graph.rs",
         ] {
@@ -25,6 +30,7 @@ fn main() {
         }
         println!("cargo::rerun-if-env-changed=CGEIST");
         println!("cargo::rerun-if-env-changed=ESP_CLANG");
+        println!("cargo::rerun-if-env-changed=MLIR_BIN");
         println!("cargo::rustc-link-search=native={out}");
         println!("cargo::rustc-link-lib=static=vision_polygeist");
     }

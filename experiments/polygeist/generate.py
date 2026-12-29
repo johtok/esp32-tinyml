@@ -36,10 +36,23 @@ void FN(index)(const i8 * restrict a, const i8 * restrict b, i8 * restrict out) 
 '''
 
 
+RUST_HEADER = '''\
+#![no_std]
+
+#[inline(always)]
+fn mul_q<const M: i32, const K: u32>(x: i32) -> i32 {
+    let hi = ((i64::from(x) * i64::from(M) + (1 << 30)) >> 31) as i32;
+    let mask = ((1u32 << K) - 1) as i32;
+    (hi >> K) + i32::from((hi & mask) > ((mask >> 1) + i32::from(hi < 0)))
+}
+'''
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('graph', type=Path)
     p.add_argument('out', type=Path)
+    p.add_argument('--rust-mlir', action='store_true')
     args = p.parse_args()
     kernels = []
     lines = (line.strip() for line in args.graph.read_text().splitlines() if line.strip().startswith('Op::'))
@@ -57,19 +70,35 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     c = [HEADER]
     rust = ['unsafe extern "C" {']
+    rust_kernels = [RUST_HEADER]
+    backends = [('L', 'polygeist_'), ('H', 'clang_')]
+    if args.rust_mlir:
+        backends += [('R', 'rustc_'), ('E', 'rust_llvm_'), ('M', 'rust_mlir_')]
     for i, n, q in kernels:
         terms = ', '.join(str(x) for t in q for x in t)
         c.append(f'RESIDUAL({i}, {n}, {terms})')
-        for prefix in ('polygeist_', 'clang_'):
+        for _, prefix in backends:
             rust.append(f'    fn {prefix}{i}(a: *const i8, b: *const i8, out: *mut i8);')
+        if args.rust_mlir:
+            (am, ak, az), (bm, bk, bz), (om, ok, oz) = q
+            rust_kernels.append(f'''
+#[no_mangle]
+pub extern "C" fn rustc_{i}(a: &[i8; {n}], b: &[i8; {n}], out: &mut [i8; {n}]) {{
+    for i in 0..{n} {{
+        let va = mul_q::<{am}, {ak}>((i32::from(a[i]) - ({az})) << 20);
+        let vb = mul_q::<{bm}, {bk}>((i32::from(b[i]) - ({bz})) << 20);
+        out[i] = (mul_q::<{om}, {ok}>(va + vb) + ({oz})).clamp(-128, 127) as i8;
+    }}
+}}
+''')
     rust.extend(['}',
         'pub fn residual(backend: u8, work: &mut tinyml_mcunet::AddWork<\'_>) -> bool {',
         '    let f = match (backend, work.index, work.output.len(), work.quant) {'])
     for i, n, q in kernels:
         native = tuple((m, -s, z) for m,s,z in q)
         qpat = '[' + ', '.join(str(x) for x in native) + ']'
-        rust.extend([f"        (b'L', {i}, {n}, {qpat}) => polygeist_{i},",
-                     f"        (b'H', {i}, {n}, {qpat}) => clang_{i},"])
+        for mode, prefix in backends:
+            rust.append(f"        (b'{mode}', {i}, {n}, {qpat}) => {prefix}{i},")
     rust.extend(['        _ => return false,', '    };',
         '    if work.a.len() != work.output.len() || work.b.len() != work.output.len() { return false; }',
         '    // The Rust graph executor guarantees disjoint input/output regions.',
@@ -77,6 +106,8 @@ def main():
         '    true', '}'])
     (args.out / 'residual.c').write_text('\n'.join(c) + '\n')
     (args.out / 'residual.rs').write_text('\n'.join(rust) + '\n')
+    if args.rust_mlir:
+        (args.out / 'residual-kernels.rs').write_text('\n'.join(rust_kernels) + '\n')
 
 
 if __name__ == '__main__':

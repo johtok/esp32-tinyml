@@ -9,6 +9,7 @@
 /s3-vision-cache64.bin
 /s3-vision-cacheline64.bin
 /s3-vision-polygeist.bin
+/s3-vision-rust-mlir.bin
 /s3-vision-fast*.bin
 *.tflite
 __pycache__/
