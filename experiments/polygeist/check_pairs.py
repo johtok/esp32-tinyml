@@ -18,14 +18,21 @@ def mulq(v, m, shift):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('out', type=Path, help='emit.sh output with host-compiled shared libraries added')
-    p.add_argument('--rust-mlir', action='store_true', help='check the three Rust variants instead of C')
+    group = p.add_mutually_exclusive_group()
+    group.add_argument('--rust-mlir', action='store_true', help='check the three optimized-input Rust variants instead of C')
+    group.add_argument('--rust-o0', action='store_true', help='check the three unoptimized-input Rust variants instead of C')
     args = p.parse_args()
     spec = (args.out / 'residual.c').read_text()
     lhs = np.repeat(np.arange(-128, 128, dtype=np.int64), 256)
     rhs = np.tile(np.arange(-128, 128, dtype=np.int64), 256)
     kernels = re.findall(r'^RESIDUAL\((\d+), (\d+), (.+)\)$', spec, re.M)
     assert len(kernels) == 10
-    backends = ('rustc', 'rust_llvm', 'rust_mlir') if args.rust_mlir else ('clang', 'polygeist')
+    if args.rust_o0:
+        backends = ('rust_o0_llvm', 'rust_o0_mlir', 'rust_o0_promote')
+    elif args.rust_mlir:
+        backends = ('rustc', 'rust_llvm', 'rust_mlir')
+    else:
+        backends = ('clang', 'polygeist')
     for backend in backends:
         lib = ctypes.CDLL(str((args.out / f'{backend}-host.so').resolve()))
         for i, size, row in kernels:

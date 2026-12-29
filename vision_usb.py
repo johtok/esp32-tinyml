@@ -17,7 +17,8 @@ def main():
     p.add_argument('--fixtures', type=Path)
     modes = {'scalar': b'S', 'flash': b'F', 'dual': b'D', 'vendor': b'V', 'vendor-dual': b'B',
              'clang-add': b'H', 'polygeist-add': b'L',
-             'rustc-add': b'R', 'rust-llvm-add': b'E', 'rust-mlir-add': b'M'}
+             'rustc-add': b'R', 'rust-llvm-add': b'E', 'rust-mlir-add': b'M',
+             'rust-o0-llvm-add': b'U', 'rust-o0-mlir-add': b'W', 'rust-o0-promote-add': b'T'}
     p.add_argument('--profile', action='store_true', help='Request per-operator timings')
     p.add_argument('--bench', choices=tuple(modes))
     p.add_argument('--repeat', type=int, default=1)
@@ -114,9 +115,9 @@ def main():
             if args.bench:
                 c0, c1, pw, dw, split, rgb = struct.unpack_from('<6I', response, off+profile_end)
                 backend = modes[args.bench]
-                if backend in (b'V', b'B', b'H', b'L', b'R', b'E', b'M') and not (pw and dw):
+                if backend in (b'V', b'B', b'H', b'L', b'R', b'E', b'M', b'U', b'W', b'T') and not (pw and dw):
                     raise RuntimeError('vendor kernels did not run; flash a vendor-enabled image')
-                if backend in (b'D', b'B', b'H', b'L', b'R', b'E', b'M') and not (split and c1):
+                if backend in (b'D', b'B', b'H', b'L', b'R', b'E', b'M', b'U', b'W', b'T') and not (split and c1):
                     raise RuntimeError('second core did not execute a convolution')
                 if backend not in (b'S', b'F'):
                     print(f'  conv core0={c0/1000:.1f} ms core1={c1/1000:.1f} ms; split={split}; '

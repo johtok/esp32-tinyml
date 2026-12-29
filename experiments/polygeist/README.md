@@ -44,6 +44,26 @@ done
 
 The `OUT_DIR` also contains the generated Rust, the imported/optimized MLIR and the original/re-exported LLVM IR. The `check_pairs.py --rust-mlir` test expects `rustc-host.so`, `rust_llvm-host.so` and `rust_mlir-host.so` built from the corresponding `residual-*.ll` files. For the host build only, remove string attributes `"target-cpu"=...` and `"target-features"=...` before compiling with `clang -O3 -Wno-override-module -shared -fPIC` so Xtensa attributes do not affect host codegen.
 
+### Unoptimized (`-O0`) Rust IR input
+
+To check whether MLIR helps when `rustc` has not already optimized the IR, the same residual crate is also emitted with `-Copt-level=0 -Cdebug-assertions=no -Coverflow-checks=no` (release semantics, no LLVM optimizations). All three `-O0`-input variants still pass through the same Espressif Clang `-O3` backend.
+
+| Residual backend, same firmware image | Adds median | Full inference median | USB round trip | Object bytes |
+|---|---:|---:|---:|---:|
+| Specialized Rust, direct `rustc` (`-O3`) | 78.3 ms | 606.49 ms | 759.09 ms | — |
+| Specialized Rust IR (`-O3`) → Espressif LLVM | 79.1 ms | 607.72 ms | 760.08 ms | 2,210 |
+| `-O0` Rust IR → Espressif LLVM | 79.1 ms | 607.35 ms | 759.59 ms | 2,266 |
+| `-O0` Rust IR → MLIR (canonicalize/CSE/SCCP) → Espressif LLVM | 79.1 ms | 607.13 ms | 759.76 ms | 2,266 |
+| `-O0` Rust IR → MLIR (inline/SROA/mem2reg + cleanup) → Espressif LLVM | 87.0 ms | 615.22 ms | 767.68 ms | 2,339 |
+
+All five modes matched all 1,000 LiteRT scores on the ten stress images, and each `-O0`-input backend passed the exhaustive 655,360-pair host differential check (`check_pairs.py --rust-o0`). The `-O0` direct-IR and `-O0` MLIR round-trip objects produced **byte-identical `.text` (1,954 B) and `.literal` (312 B) sections**; Espressif LLVM's `-O3` pipeline already recovered the same code without MLIR. Adding MLIR's `--inline --sroa --mem2reg` passes before export **regressed** adds by **+7.9 ms** (and grew the IR from 1,594 to 3,191 MLIR lines).
+
+```bash
+for mode in rustc-add rust-llvm-add rust-o0-llvm-add rust-o0-mlir-add rust-o0-promote-add; do
+  python vision_usb.py "$P" --bench "$mode" --fixtures tools/vision-stress
+done
+```
+
 ## Reproduction
 
 Use the ESP Rust / Xtensa GCC / espflash setup in the main README, including the pinned ESP-NN source. Install or provide `CGEIST` (the Polygeist `cgeist` or old `mlir-clang` executable) and `ESP_CLANG` (Espressif's Xtensa-capable clang driver). The tested `mlir-clang` is the [authors' PPoPP artifact](https://github.com/wsmoses/PolygeistGPU-Docker) at upstream Polygeist commit `4a232df859a79c7ac0442a0a312ca0251c6f9b38`, LLVM 15.0.0git, and the back end is Espressif clang `esp-22.1.4_20260825`. This is not a measurement of current Polygeist main. The artifact executable can be extracted without pulling or running the entire GPU container:

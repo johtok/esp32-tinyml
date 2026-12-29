@@ -73,7 +73,8 @@ def main():
     rust_kernels = [RUST_HEADER]
     backends = [('L', 'polygeist_'), ('H', 'clang_')]
     if args.rust_mlir:
-        backends += [('R', 'rustc_'), ('E', 'rust_llvm_'), ('M', 'rust_mlir_')]
+        backends += [('R', 'rustc_'), ('E', 'rust_llvm_'), ('M', 'rust_mlir_'),
+                     ('U', 'rust_o0_llvm_'), ('W', 'rust_o0_mlir_'), ('T', 'rust_o0_promote_')]
     for i, n, q in kernels:
         terms = ', '.join(str(x) for t in q for x in t)
         c.append(f'RESIDUAL({i}, {n}, {terms})')

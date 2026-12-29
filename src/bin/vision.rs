@@ -20,7 +20,7 @@ const BENCH_LEN: usize = PROFILE_LEN + 4 * measure::COUNTERS;
 // 4 normal, P profile, S scalar, F flash weights, D dual Rust,
 // V single-core mixed ESP-NN/Rust, B dual-core mixed ESP-NN/Rust.
 const MODES: &[u8] = if cfg!(feature = "vision-rust-mlir") {
-    b"4PSFDVBHLREM"
+    b"4PSFDVBHLREMUWT"
 } else if cfg!(feature = "vision-polygeist") {
     b"4PSFDVBHL"
 } else {
@@ -163,7 +163,7 @@ fn main() -> ! {
             }
             i = 0;
             let fast_default = mode == b'4' && cfg!(feature = "vision-vendor");
-            let compiled = matches!(mode, b'H' | b'L' | b'R' | b'E' | b'M');
+            let compiled = matches!(mode, b'H' | b'L' | b'R' | b'E' | b'M' | b'U' | b'W' | b'T');
             let dual = matches!(mode, b'D' | b'B') || compiled || fast_default;
             let vendor = matches!(mode, b'V' | b'B') || compiled || fast_default;
             if dual && worker.is_none() {
