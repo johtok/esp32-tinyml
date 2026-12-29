@@ -2,7 +2,45 @@
 
 These are inference targets, not claims. Keep the 1M-parameter minimum and track task quality separately from latency. Measure end-to-end time as well as operator time, give median and p95 on repeated inputs, and report peak **internal** SRAM separately from PSRAM. Synthetic fixtures establish integration parity, not accuracy.
 
-## S3 vision (160×160 MCUNet-in4)
+## ESP32-S3 resource audit: 10× target reached for vision
+
+The full 160×160, 1,721,936-parameter INT8 checkpoint now runs in **635.84 ms median** (635.70–636.77 ms over ten distinct stress inputs), **12.8× faster** than the original 8.147 s/image release. All 10,000 output scores matched the LiteRT reference byte-for-byte. Median USB round trip was **788.26 ms**, including the 76,800-byte input transfer. The ordinary `MCU4` path also selects the accelerated backend on a vendor build; it measured 632.64 ms median on the two original fixture images.
+
+| Controlled test | Device time |
+|---|---:|
+| Scalar, one core (before vendor changes) | 10,098 ms |
+| Rust SIMD from PSRAM, one core (before vendor changes) | 4,860 ms |
+| Rust SIMD from flash, one core (before vendor changes) | 7,089 ms |
+| Final ESP-NN hybrid, one core, 64 KB cache/64 B lines | 878 ms |
+| Final ESP-NN hybrid, both cores, 64 KB cache/64 B lines | 636 ms |
+
+- **Clock and work split:** cycle counter measured ~239 MHz (240 MHz nominal). On the final dual run the cores spent about 408 and 405 ms inside convolution respectively; 51 convolutions were split. These durations include memory stalls and are **not** measures of individual SIMD lane occupancy. The second core waits during padding, residual adds, USB and the final one-position classifier head.
+- **SIMD:** selected ESP-NN kernels ran 66 pointwise half-jobs, 34 depthwise half-jobs and 2 RGB stem half-jobs per image (51 of 52 complete convolution layers). For each 7×7 depthwise filter our adapter verifies `128 × sum(abs(weights)) ≤ 524287` for each output channel before using its signed 20-bit SIMD accumulator. Arbitrary filters that fail this worst-case partial-sum bound fall back to Rust.
+- **Cache and memory:** with identical kernels, 64 B cache lines reduced the 64 KB-cache run from 756 to 636 ms. Streaming the 1.858 MB packed weights into internal RAM reached ~46.6 MB/s from PSRAM vs ~16.4 MB/s from mapped flash; this is a CPU copy benchmark, not a physical bus-bandwidth measurement. The weights and tensor arena use 2,827,632 bytes (34% of verified 8 MiB PSRAM). ELF `.bss` for this build was ~168 KiB, including two internal vendor scratch buffers and the secondary core stack; it does not measure stack high-water usage.
+- **Remaining bottlenecks:** pointwise ~218 ms, depthwise ~179 ms, padding ~111 ms, residual adds ~109 ms, RGB stem ~19 ms. Padding and adds alone take ~35% and run serially. Next prioritize tile/fusion or parallel row handling and overlap the USB transfer with processing where the application needs throughput. There is no reason to allocate the remaining PSRAM just to use it.
+- **Audio recheck:** S3 244.22 ms including FFT, 238.04 ms on features, 576.82 ms on features from flash. C3 500.68 ms including FFT, 426.02 ms on features. Both still match 12/12 fixtures in PCM mode. The C3's ~75 ms gap makes its software-floating-point frontend the next measurable audio target; the single-core C3 does not have the S3 vector unit. The S3 is left running the fastest vision firmware after this audit.
+- **DASS host check:** CPU smoke run reported 0.90 s with 4 threads vs 1.14 s with 1 thread (one observation each; not an accuracy or stable throughput benchmark).
+
+### Reproduce the audit
+
+The vendor source is optional (Apache-2.0) and is linked only for this firmware build; the portable Rust crate remains standalone. Build with the same S3 toolchain as in the repository README:
+
+```bash
+git clone https://github.com/espressif/esp-nn tools/esp-nn
+git -C tools/esp-nn checkout d365a5495239fff355dbd46b03fce672f9d8ac53
+./build-firmware.sh s3-vision-cacheline64
+# Flash s3-vision-cacheline64.bin at offset 0 on the S3 only.
+python vision_usb.py "$P" --info
+python vision_usb.py "$P" --bench vendor --repeat 3
+python vision_usb.py "$P" --bench vendor-dual --repeat 3
+# After downloading the official checkpoint (see crate README):
+python crates/mcunet-inference/tools/export.py in4.tflite --stress-dir tools/vision-stress
+python vision_usb.py "$P" --bench vendor-dual --fixtures tools/vision-stress
+```
+
+The `s3-vision-vendor` and `s3-vision-cache64` targets are the 32 KB/32 B and 64 KB/32 B cache controls. Hardware values can be confirmed with `--info`. The startup cache experiment is for this bare-metal S3 linker layout; do not copy it into other firmware without checking its RAM layout.
+
+## Earlier S3 vision profile (160×160 MCUNet-in4)
 
 | On-board stage | Profiled baseline | Channel tiling + SIMD-aligned filters |
 |---|---:|---:|
@@ -14,8 +52,10 @@ These are inference targets, not claims. Keep the 1M-parameter minimum and track
 
 Same 1,721,936 learned coefficients and quantization. Both S3 fixture runs matched all 1,000 LiteRT outputs byte-for-byte. The original published non-instrumented baseline was 8.147 s/image. Timings are device compute only. `vision_usb.py --profile` reads per-operator timings from the updated firmware. The revised packed model has 7,520 extra alignment bytes, not trained parameters.
 
+Initial directions tested or still relevant:
+
 1. **Benchmark a vendor-kernel backend before writing more assembly.** Compare against ESP-NN or ESP-DL on the same board, input, and model, checking quantization conventions and accuracy explicitly. Espressif reports [~390 ms on a full MobileNetV2 S3 build](https://components.espressif.com/components/espressif/imagenet_cls), but that is a different graph, runtime, and cache configuration. For our exact model, try ESP-NN per-channel integer kernels or an in-house blocked matrix multiplication if the vendor backend does not support a layer or bit-exact rounding.
-2. **Reuse data in internal SRAM.** Batch multiple pixels per weight tile for 1×1 convolution rather than invoking a vector dot for each pixel/output pair. For depthwise, keep a rolling tile of source rows and visit neighboring output pixels while the tap weights are hot. Fuse explicit padding into border handling, and reuse residual buffers where lifetimes permit. Add the second core only after obtaining bandwidth and scratch-size measurements: two cores competing for PSRAM might not provide a 2× gain. Goal for the *unchanged* S3 checkpoint: under 0.82 s/image, with exact quantized fixture parity for equivalent kernels.
+2. **Reuse data in internal SRAM.** Batch multiple pixels per weight tile for 1×1 convolution rather than invoking a vector dot for each pixel/output pair. For depthwise, keep a rolling tile of source rows and visit neighboring output pixels while the tap weights are hot. Fuse explicit padding into border handling, and reuse residual buffers where lifetimes permit. Add the second core only after obtaining bandwidth and scratch-size measurements: two cores competing for PSRAM might not provide a 2× gain. This was the route to the original under-0.82 s target; further SRAM tiling and fusion are still open.
 3. **If quality permits, offer a smaller-input profile.** A re-export/fine-tune for 96×96 or 80×80 can keep the same parameter count and cut spatial positions by roughly 2.8× or 4×. Measure accuracy, especially on small objects. On the C3, trimming to a few rolling rows and reducing early activations matters more than reducing flash size; the current 969 kB arena cannot fit at all. The C3 variant is a separate engineering target, not a feature flag on the existing graph.
 
 ## Audio

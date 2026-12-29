@@ -24,6 +24,7 @@ def quant_multiplier(scale):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', type=Path)
+    parser.add_argument('--stress-dir', type=Path, help='Also export ten deterministic stress fixtures here')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     m = tf.Model.GetRootAsModel(args.model.read_bytes())
@@ -140,14 +141,24 @@ def main():
     model = Interpreter(model_path=str(args.model), experimental_op_resolver_type=OpResolverType.BUILTIN_REF)
     model.allocate_tensors()
     image = np.random.default_rng(42).integers(-128, 128, size=(1, 160, 160, 3), dtype=np.int8)
-    inputs, outputs = [], []
-    for img in [image, np.repeat(np.linspace(-100, 100, 160, dtype=np.int8)[None, None, :, None], 160, 1).repeat(3, -1)]:
-        model.set_tensor(model.get_input_details()[0]['index'], img)
-        model.invoke()
-        inputs.append(img.tobytes())
-        outputs.append(model.get_tensor(model.get_output_details()[0]['index']).tobytes())
-    (root / 'model/test-input.bin').write_bytes(b''.join(inputs))
-    (root / 'model/test-output.bin').write_bytes(b''.join(outputs))
+    def fixtures(images, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / 'test-input.bin').open('wb') as inputs, (directory / 'test-output.bin').open('wb') as outputs:
+            for img in images:
+                model.set_tensor(model.get_input_details()[0]['index'], img)
+                model.invoke()
+                inputs.write(img.tobytes())
+                outputs.write(model.get_tensor(model.get_output_details()[0]['index']).tobytes())
+
+    ramp = np.repeat(np.linspace(-100, 100, 160, dtype=np.int8)[None, None, :, None], 160, 1).repeat(3, -1)
+    fixtures([image, ramp], root / 'model')
+    if args.stress_dir:
+        shape = image.shape
+        stress = list(np.random.default_rng(411).integers(-128, 128, (6, *shape), dtype=np.int8))
+        stress.extend(np.full(shape, c, dtype=np.int8) for c in (-128, 126, 0))
+        checker = (np.indices((160, 160)).sum(0) % 2 * 255 - 128).astype(np.int8)
+        stress.append(np.broadcast_to(checker[None, :, :, None], shape).copy())
+        fixtures(stress, args.stress_dir)
     print(f'{params:,} learned coefficients, {cursor:,} bytes arena, {len(weights):,} bytes packed model')
 
 

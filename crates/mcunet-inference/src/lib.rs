@@ -104,6 +104,7 @@ pub fn run_with<'a, K: Dot>(
 }
 
 /// Fill the model's input directly to avoid an extra image buffer.
+#[inline]
 pub fn input_buffer(arena: &mut [i8]) -> Result<&mut [i8; INPUT_BYTES], ArenaTooSmall> {
     if arena.len() < ARENA_BYTES {
         return Err(ArenaTooSmall);
@@ -142,6 +143,187 @@ pub const OPERATOR_COUNT: usize = graph::OPS.len();
 pub fn run_profiled<'a, K: Dot>(
     arena: &'a mut [i8],
     weights: &[u8; WEIGHT_BYTES],
+    completed: impl FnMut(usize, OperatorKind),
+) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
+    run_dispatched(arena, weights, |work| work.run::<K>(), completed)
+}
+
+/// One valid convolution over already-padded input, with exclusive output.
+pub struct ConvWork<'a> {
+    a: T,
+    b: T,
+    src: &'a [i8],
+    dst: &'a mut [i8],
+    params: &'a Conv,
+    weights: &'a [u8],
+}
+
+impl<'a> ConvWork<'a> {
+    pub fn run<K: Dot>(self) {
+        conv::<K>(
+            self.a,
+            self.b,
+            self.src,
+            self.dst,
+            self.params,
+            self.weights,
+        );
+    }
+
+    pub fn rows(&self) -> usize {
+        self.b.1
+    }
+
+    /// Cut at an output-row boundary. Each half still sees its full input halo.
+    pub fn split_at(self, n: usize) -> (Self, Self) {
+        assert!(n > 0 && n < self.b.1);
+        let T(_, ih, iw, ic) = self.a;
+        let T(_, oh, ow, oc) = self.b;
+        let cut = n * self.params.sy;
+        let end = (n - 1) * self.params.sy + self.params.kh;
+        let (left, right) = self.dst.split_at_mut(n * ow * oc);
+        (
+            Self {
+                a: T(0, end, iw, ic),
+                b: T(0, n, ow, oc),
+                src: &self.src[..end * iw * ic],
+                dst: left,
+                params: self.params,
+                weights: self.weights,
+            },
+            Self {
+                a: T(0, ih - cut, iw, ic),
+                b: T(0, oh - n, ow, oc),
+                src: &self.src[cut * iw * ic..],
+                dst: right,
+                params: self.params,
+                weights: self.weights,
+            },
+        )
+    }
+
+    /// Expose a depthwise convolution with input padding already materialized.
+    pub fn depthwise(&mut self, f: impl FnOnce(SpatialWork<'_>) -> bool) -> bool {
+        let x = self.params;
+        if !x.depthwise {
+            return false;
+        }
+        let (ic, oc) = (self.a.3, self.b.3);
+        f(SpatialWork {
+            input_hw: [self.a.1, self.a.2],
+            output_hw: [self.b.1, self.b.2],
+            kernel_hw: [x.kh, x.kw],
+            stride_hw: [x.sy, x.sx],
+            channels: ic,
+            out_channels: oc,
+            input: self.src,
+            output: self.dst,
+            filter: &self.weights[x.w..x.w + x.kh * x.kw * ic],
+            quant: &self.weights[x.q..x.q + 12 * oc],
+            zero: x.zero,
+            min: x.lo,
+            max: x.hi,
+        })
+    }
+
+    /// Expose the 3×3 RGB stem convolution (32-byte padded filter rows).
+    pub fn rgb3x3(&mut self, f: impl FnOnce(SpatialWork<'_>) -> bool) -> bool {
+        let x = self.params;
+        let oc = self.b.3;
+        if x.depthwise || x.kh != 3 || x.kw != 3 || self.a.3 != 3 {
+            return false;
+        }
+        f(SpatialWork {
+            input_hw: [self.a.1, self.a.2],
+            output_hw: [self.b.1, self.b.2],
+            kernel_hw: [3, 3],
+            stride_hw: [x.sy, x.sx],
+            channels: 3,
+            out_channels: oc,
+            input: self.src,
+            output: self.dst,
+            filter: &self.weights[x.w..x.w + 32 * oc],
+            quant: &self.weights[x.q..x.q + 12 * oc],
+            zero: x.zero,
+            min: x.lo,
+            max: x.hi,
+        })
+    }
+
+    /// Pass a compatible pointwise operation to an eight-position SIMD backend.
+    /// Filter rows may include trailing layout padding; use `filter_stride`.
+    pub fn pointwise8(&mut self, f: impl FnOnce(Pointwise8<'_>) -> bool) -> bool {
+        let x = self.params;
+        let (ic, oc) = (self.a.3, self.b.3);
+        let n = self.b.1 * self.b.2;
+        if x.depthwise
+            || x.kh != 1
+            || x.kw != 1
+            || x.sx != 1
+            || x.sy != 1
+            || n < 8
+            || ic % 8 != 0
+            || self.a.2 != self.b.2
+            || n == 0
+        {
+            return false;
+        }
+        f(Pointwise8 {
+            positions: n,
+            in_channels: ic,
+            out_channels: oc,
+            input: self.src,
+            output: self.dst,
+            filter: &self.weights[x.w..x.w + ic.next_multiple_of(16) * oc],
+            filter_stride: ic.next_multiple_of(16),
+            quant: &self.weights[x.q..x.q + 12 * oc],
+            zero: x.zero,
+            min: x.lo,
+            max: x.hi,
+        })
+    }
+}
+
+/// Data for an aligned, valid 1×1 convolution. `quant` holds little-endian
+/// (bias with input zero point folded in, multiplier, shift) per output channel.
+pub struct Pointwise8<'a> {
+    pub positions: usize,
+    pub in_channels: usize,
+    pub out_channels: usize,
+    pub filter_stride: usize,
+    pub input: &'a [i8],
+    pub output: &'a mut [i8],
+    pub filter: &'a [u8],
+    pub quant: &'a [u8],
+    pub zero: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+/// Data for a depthwise convolution or the 3×3 RGB stem. Input padding and
+/// the input zero point have already been folded into the input and biases.
+pub struct SpatialWork<'a> {
+    pub input_hw: [usize; 2],
+    pub output_hw: [usize; 2],
+    pub kernel_hw: [usize; 2],
+    pub stride_hw: [usize; 2],
+    pub channels: usize,
+    pub out_channels: usize,
+    pub input: &'a [i8],
+    pub output: &'a mut [i8],
+    pub filter: &'a [u8],
+    pub quant: &'a [u8],
+    pub zero: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+/// Execute the graph with caller-supplied convolution dispatch and tracing.
+/// The backend must fill the supplied output before returning.
+pub fn run_dispatched<'a>(
+    arena: &'a mut [i8],
+    weights: &[u8; WEIGHT_BYTES],
+    mut execute: impl FnMut(ConvWork<'_>),
     mut completed: impl FnMut(usize, OperatorKind),
 ) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
     if arena.len() < ARENA_BYTES {
@@ -151,16 +333,30 @@ pub fn run_profiled<'a, K: Dot>(
         match *op {
             Op::Pad(a, b, top, left, zp) => {
                 let (src, _, dst) = buffers(arena, a, a, b);
-                dst.fill(zp);
-                for y in 0..a.1 {
-                    let row = a.2 * a.3;
-                    let start = ((y + top) * b.2 + left) * b.3;
-                    dst[start..start + row].copy_from_slice(&src[y * row..(y + 1) * row]);
+                let in_row = a.2 * a.3;
+                let out_row = b.2 * b.3;
+                let prefix = left * b.3;
+                let (top_pad, dst) = dst.split_at_mut(top * out_row);
+                let (body, bottom) = dst.split_at_mut(a.1 * out_row);
+                top_pad.fill(zp);
+                bottom.fill(zp);
+                for (input, output) in src.chunks_exact(in_row).zip(body.chunks_exact_mut(out_row))
+                {
+                    output[..prefix].fill(zp);
+                    output[prefix..prefix + in_row].copy_from_slice(input);
+                    output[prefix + in_row..].fill(zp);
                 }
             }
             Op::Conv(a, b, ref x) => {
                 let (src, _, dst) = buffers(arena, a, a, b);
-                conv::<K>(a, b, src, dst, x, weights);
+                execute(ConvWork {
+                    a,
+                    b,
+                    src,
+                    dst,
+                    params: x,
+                    weights,
+                });
             }
             Op::Add(a, b, c, ref x) => {
                 let (a, b, dst) = buffers(arena, a, b, c);

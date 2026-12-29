@@ -5,5 +5,8 @@
 /c3.bin
 /s3.bin
 /s3-vision.bin
+/s3-vision-vendor.bin
+/s3-vision-cache64.bin
+/s3-vision-cacheline64.bin
 *.tflite
 __pycache__/

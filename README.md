@@ -19,7 +19,7 @@ Run the host reference tests with `cargo test --workspace --release --locked`.
 
 ## Vision: MCUNet-in4
 
-Verified on an ESP32-S3 (240 MHz, INT8 SIMD dot products, 80 MHz octal PSRAM). It matched all 1,000 LiteRT reference logits on two test images, at **8.15 s/image** (board computation, excluding USB transfer). This is a functional port, not a real-time camera pipeline. It accepts one 160×160 RGB crop at a time. This runtime uses a 969,408-byte activation arena and 1,850,704 bytes for weights, both placed in PSRAM on the S3. It does **not** fit the C3 with the current arena planner.
+The original portable Rust release matched all 1,000 LiteRT reference logits on two ESP32-S3 test images at **8.15 s/image**. The optional [measured ESP-NN firmware](PERFORMANCE.md) runs the same checkpoint at **0.636 s/image** (0.788 s including USB) using both cores, larger cache, and 80 MHz octal PSRAM. It accepts one 160×160 RGB crop at a time. This runtime uses a 969,408-byte activation arena and 1,850,704 bytes for weights, both placed in PSRAM on the S3. It does **not** fit the C3 with the current arena planner.
 
 ```bash
 ./build-firmware.sh s3-vision
