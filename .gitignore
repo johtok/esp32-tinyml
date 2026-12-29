@@ -11,5 +11,6 @@
 /s3-vision-polygeist.bin
 /s3-vision-rust-mlir.bin
 /s3-vision-fast*.bin
+/s3-espdl-*.bin
 *.tflite
 __pycache__/

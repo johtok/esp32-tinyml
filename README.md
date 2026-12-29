@@ -19,7 +19,14 @@ Run the host reference tests with `cargo test --workspace --release --locked`.
 
 ## Vision: MCUNet-in4
 
-The original portable Rust release matched all 1,000 LiteRT reference logits on two ESP32-S3 test images at **8.15 s/image**. The optional [measured ESP-NN firmware](PERFORMANCE.md) runs the same checkpoint at **0.636 s/image** (0.788 s including USB) using both cores, larger cache, and 80 MHz octal PSRAM. It accepts one 160×160 RGB crop at a time. This runtime uses a 969,408-byte activation arena and 1,850,704 bytes for weights, both placed in PSRAM on the S3. It does **not** fit the C3 with the current arena planner.
+The original portable Rust release matched all 1,000 LiteRT reference logits on two ESP32-S3 test images at **8.15 s/image**. The optional [measured ESP-NN firmware](PERFORMANCE.md) runs the same checkpoint at **0.636 s/image** (0.788 s including USB; **0.606 s** with specialized Rust residual adds) using both cores, larger cache, and 80 MHz octal PSRAM. It accepts one 160×160 RGB crop at a time. This runtime uses a 969,408-byte activation arena and 1,850,704 bytes for weights, both placed in PSRAM on the S3. It does **not** fit the C3 with the current arena planner.
+
+For comparison, the companion [`esp32-tinyml-experiments`](../esp32-tinyml-experiments) repository benchmarks the exact same MCUNet-in4 `160×160` INT8 model on **`esp-dl v3.3.18`**:
+- **207.5 ms** dual-core / **268.4 ms** single-core (default `int0`, exact graph)
+- **179.5 ms** dual-core / **243.1 ms** single-core (192 KB internal SRAM, exact graph)
+- **133.5 ms** dual-core / **176.4 ms** single-core (192 KB SRAM, 16-byte aligned, fused `Relu` ceiling — requires ReLU fine-tuning or `Clip(0,6)` epilogue fusion to preserve original accuracy)
+
+To restore the `esp32-crnn` vision or audio firmware onto a board currently running `esp-dl`, flash `s3-vision-rust-mlir.bin` (or `s3.bin` for audio) at offset `0x0` with `esptool`.
 
 ```bash
 ./build-firmware.sh s3-vision
