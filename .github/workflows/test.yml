@@ -1,0 +1,13 @@
+name: Rust checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo +stable fmt --check -p esp32-crnn -p tinyml-crnn -p tinyml-mcunet
+      - run: cargo +stable test --workspace --release --locked
+      - run: cargo +stable package --locked -p tinyml-crnn -p tinyml-mcunet

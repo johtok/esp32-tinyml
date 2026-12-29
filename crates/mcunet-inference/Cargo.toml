@@ -1,0 +1,8 @@
+[package]
+name = "tinyml-mcunet"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "no_std INT8 inference for MIT HAN Lab's MCUNet-in4 image classifier"
+repository = "https://github.com/johtok/esp32-tinyml"
+include = ["src/**", "model/*.bin", "tools/*.py", "README.md", "LICENSE*"]

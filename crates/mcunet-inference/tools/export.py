@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Compile the official mcunet-in4 TFLite graph and export LiteRT reference fixtures."""
+import argparse
+import math
+from pathlib import Path
+import struct
+import numpy as np
+import tflite as tf
+from ai_edge_litert.interpreter import Interpreter, OpResolverType
+
+
+def quant_multiplier(scale):
+    q, exp = math.frexp(scale)
+    q = int(q * (1 << 31) + .5)
+    if q == (1 << 31):
+        q //= 2
+        exp += 1
+    if exp < -31:
+        return 0, 0
+    assert exp <= 30
+    return q, exp
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('model', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    m = tf.Model.GetRootAsModel(args.model.read_bytes())
+    g = m.Subgraphs(0)
+    names = {v: k for k, v in vars(tf.BuiltinOperator).items() if isinstance(v, int)}
+    ts = [g.Tensors(i) for i in range(g.TensorsLength())]
+    shape = [tuple(map(int, t.ShapeAsNumpy())) for t in ts]
+    remap, ops, last = {}, [], {}
+    def data(i, dtype):
+        return np.frombuffer(m.Buffers(ts[i].Buffer()).DataAsNumpy(), dtype)
+    for i in range(g.OperatorsLength()):
+        op = g.Operators(i)
+        n = names[m.OperatorCodes(op.OpcodeIndex()).BuiltinCode()]
+        inputs = [remap.get(int(j), int(j)) for j in op.InputsAsNumpy()]
+        out = int(op.Outputs(0))
+        if n == 'RESHAPE' or (n == 'PAD' and not data(inputs[1], '<i4').any()):
+            remap[out] = inputs[0]
+            continue
+        for j in inputs:
+            last[j] = len(ops)
+        ops.append((op, n, inputs, out))
+    input_id = g.Inputs(0)
+    output_id = remap.get(g.Outputs(0), g.Outputs(0))
+    last[output_id] = len(ops)
+
+    cursor, allocated = 0, {}
+    def reserve(i, step):
+        nonlocal cursor
+        size = (math.prod(shape[i]) + 15) // 16 * 16
+        candidates = sorted((offset, n) for j, (offset, n) in allocated.items() if last[j] >= step)
+        start = 0
+        for off, n in candidates:
+            if start + size <= off:
+                break
+            start = off + n
+        cursor = max(cursor, start + size)
+        allocated[i] = start, size
+    reserve(input_id, 0)
+    for step, (_, _, _, out) in enumerate(ops):
+        reserve(out, step)
+
+    weights = bytearray()
+    def block(b):
+        weights.extend(b'\0' * (-len(weights) % 16))
+        off = len(weights)
+        weights.extend(b)
+        return off
+    def tensor(i):
+        _, h, w, c = shape[i]
+        return f'T({allocated[i][0]}, {h}, {w}, {c})'
+    def scale(i): return float(ts[i].Quantization().Scale(0))
+    def zero(i): return int(ts[i].Quantization().ZeroPoint(0))
+    def options(op, cls):
+        x = cls(); o = op.BuiltinOptions(); x.Init(o.Bytes, o.Pos)
+        return x
+    lines = []
+    params = 0
+    for op, name, ins, out in ops:
+        a = ins[0]
+        inp, dst = tensor(a), tensor(out)
+        if name == 'PAD':
+            pad = data(ins[1], '<i4').reshape(4, 2)
+            assert not pad[0].any() and not pad[3].any() and zero(a) == zero(out)
+            line = f'Op::Pad({inp}, {dst}, {pad[1, 0]}, {pad[2, 0]}, {zero(a)})'
+        elif name in ('CONV_2D', 'DEPTHWISE_CONV_2D'):
+            dw = name.startswith('DEPTH')
+            x = options(op, tf.DepthwiseConv2DOptions if dw else tf.Conv2DOptions)
+            assert x.Padding() == tf.Padding.VALID and x.DilationHFactor() == x.DilationWFactor() == 1
+            assert not dw or x.DepthMultiplier() == 1
+            f, b = ins[1:]
+            f_w, f_h = shape[f][2], shape[f][1]
+            w = data(f, 'i1')
+            bias = data(b, '<i4').astype(np.int64)
+            assert not ts[f].Quantization().ZeroPointAsNumpy().any()
+            row_sum = w.reshape(-1, shape[out][-1]).sum(0) if dw else w.reshape(shape[out][-1], -1).sum(1)
+            w_off = block(w.tobytes())
+            corrected = bias - zero(a) * row_sum
+            q = b''.join(struct.pack('<iii', v, *quant_multiplier(scale(a) * float(s) / scale(out)))
+                         for v, s in zip(corrected, ts[f].Quantization().ScaleAsNumpy(), strict=True))
+            q_off = block(q)
+            act = x.FusedActivationFunction()
+            assert act in (tf.ActivationFunctionType.NONE, tf.ActivationFunctionType.RELU6)
+            lo = max(-128, zero(out)) if act else -128
+            hi = min(127, int(6 / scale(out) + .5) + zero(out)) if act else 127
+            line = f'Op::Conv({inp}, {dst}, Conv {{ depthwise: {str(dw).lower()}, kh: {f_h}, kw: {f_w}, sy: {x.StrideH()}, sx: {x.StrideW()}, w: {w_off}, q: {q_off}, zero: {zero(out)}, lo: {lo}, hi: {hi} }})'
+            params += w.size + bias.size
+        elif name == 'ADD':
+            b = ins[1]
+            assert shape[a] == shape[b] == shape[out]
+            assert options(op, tf.AddOptions).FusedActivationFunction() == 0
+            s = 2 * max(scale(a), scale(b))
+            ma, sa = quant_multiplier(scale(a) / s)
+            mb, sb = quant_multiplier(scale(b) / s)
+            mo, so = quant_multiplier(s / (1 << 20) / scale(out))
+            line = f'Op::Add({inp}, {tensor(b)}, {dst}, Add {{ a: ({ma}, {sa}, {zero(a)}), b: ({mb}, {sb}, {zero(b)}), out: ({mo}, {so}, {zero(out)}) }})'
+        elif name == 'AVERAGE_POOL_2D':
+            x = options(op, tf.Pool2DOptions)
+            assert scale(a) == scale(out) and zero(a) == zero(out)
+            assert x.FilterHeight() == shape[a][1] and x.FilterWidth() == shape[a][2] and shape[out][1:3] == (1, 1)
+            line = f'Op::Average({inp}, {dst})'
+        else:
+            raise ValueError(name)
+        lines.append(line)
+    (root / 'src/graph.rs').write_text('// Generated by tools/export.py.\nuse super::{Add, Conv, Op, T};\n' +
+        f'pub const ARENA_BYTES: usize = {cursor};\npub const WEIGHT_BYTES: usize = {len(weights)};\n' +
+        f'pub const PARAMETERS: usize = {params};\npub const INPUT_T: T = {tensor(input_id)};\npub const OUTPUT_T: T = {tensor(output_id)};\n' +
+        f'pub const OUTPUT_SCALE: f32 = {scale(output_id)};\npub const OUTPUT_ZERO_POINT: i32 = {zero(output_id)};\n' +
+        f'#[rustfmt::skip]\npub const OPS: [Op; {len(lines)}] = [\n    ' + ',\n    '.join(lines) + ',\n];\n')
+    (root / 'model/weights.bin').write_bytes(weights)
+
+    model = Interpreter(model_path=str(args.model), experimental_op_resolver_type=OpResolverType.BUILTIN_REF)
+    model.allocate_tensors()
+    image = np.random.default_rng(42).integers(-128, 128, size=(1, 160, 160, 3), dtype=np.int8)
+    inputs, outputs = [], []
+    for img in [image, np.repeat(np.linspace(-100, 100, 160, dtype=np.int8)[None, None, :, None], 160, 1).repeat(3, -1)]:
+        model.set_tensor(model.get_input_details()[0]['index'], img)
+        model.invoke()
+        inputs.append(img.tobytes())
+        outputs.append(model.get_tensor(model.get_output_details()[0]['index']).tobytes())
+    (root / 'model/test-input.bin').write_bytes(b''.join(inputs))
+    (root / 'model/test-output.bin').write_bytes(b''.join(outputs))
+    print(f'{params:,} learned coefficients, {cursor:,} bytes arena, {len(weights):,} bytes packed model')
+
+
+if __name__ == '__main__':
+    main()

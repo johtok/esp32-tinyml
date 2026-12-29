@@ -1,0 +1,41 @@
+[workspace]
+members = ["crates/crnn-inference", "crates/mcunet-inference"]
+exclude = ["vendor/rtic"]
+resolver = "2"
+
+[package]
+name = "esp32-crnn"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+firmware = ["dep:esp-hal", "dep:esp-bootloader-esp-idf"]
+c3 = ["firmware", "esp32-crnn/c3", "esp-hal/esp32c3", "dep:esp32c3", "dep:rtic", "dep:esp-bootloader-esp-idf", "esp-bootloader-esp-idf/esp32c3"]
+s3 = ["firmware", "esp32-crnn/s3", "esp-hal/esp32s3", "esp-bootloader-esp-idf/esp32s3"]
+s3-psram = ["s3", "esp-hal/psram"]
+vision = ["s3-psram", "dep:tinyml-mcunet"]
+
+[dependencies]
+esp32-crnn = { package = "tinyml-crnn", path = "crates/crnn-inference" }
+tinyml-mcunet = { path = "crates/mcunet-inference", optional = true }
+esp-hal = { version = "=1.0.0-rc.0", optional = true, features = ["unstable"] }
+esp-bootloader-esp-idf = { version = "=0.2.0", optional = true }
+esp32c3 = { version = "0.30", optional = true, default-features = false }
+rtic = { version = "=2.4.0", path = "vendor/rtic", optional = true, features = ["riscv-esp32c3-backend"] }
+
+[[bin]]
+name = "firmware"
+path = "src/bin/firmware.rs"
+required-features = ["firmware"]
+
+[[bin]]
+name = "vision-firmware"
+path = "src/bin/vision.rs"
+required-features = ["vision"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

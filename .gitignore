@@ -1,0 +1,9 @@
+/tools/
+/target/
+/dass/
+*.log
+/c3.bin
+/s3.bin
+/s3-vision.bin
+*.tflite
+__pycache__/
