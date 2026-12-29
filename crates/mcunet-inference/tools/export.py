@@ -99,6 +99,10 @@ def main():
             bias = data(b, '<i4').astype(np.int64)
             assert not ts[f].Quantization().ZeroPointAsNumpy().any()
             row_sum = w.reshape(-1, shape[out][-1]).sum(0) if dw else w.reshape(shape[out][-1], -1).sum(1)
+            params += w.size + bias.size  # exclude layout padding from the learned count
+            if not dw:
+                rows = w.reshape(shape[out][-1], -1)
+                w = np.pad(rows, ((0, 0), (0, -rows.shape[1] % 16)))
             w_off = block(w.tobytes())
             corrected = bias - zero(a) * row_sum
             q = b''.join(struct.pack('<iii', v, *quant_multiplier(scale(a) * float(s) / scale(out)))
@@ -109,7 +113,6 @@ def main():
             lo = max(-128, zero(out)) if act else -128
             hi = min(127, int(6 / scale(out) + .5) + zero(out)) if act else 127
             line = f'Op::Conv({inp}, {dst}, Conv {{ depthwise: {str(dw).lower()}, kh: {f_h}, kw: {f_w}, sy: {x.StrideH()}, sx: {x.StrideW()}, w: {w_off}, q: {q_off}, zero: {zero(out)}, lo: {lo}, hi: {hi} }})'
-            params += w.size + bias.size
         elif name == 'ADD':
             b = ins[1]
             assert shape[a] == shape[b] == shape[out]

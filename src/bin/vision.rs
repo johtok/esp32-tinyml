@@ -3,7 +3,8 @@
 
 use esp_hal::{clock::CpuClock, time::Instant, usb_serial_jtag::UsbSerialJtag};
 use tinyml_mcunet::{
-    input_buffer, model_bytes, run_preloaded, Dot, Scalar, ARENA_BYTES, CLASSES, WEIGHT_BYTES,
+    input_buffer, model_bytes, run_preloaded, run_profiled, Dot, Scalar, ARENA_BYTES, CLASSES,
+    OPERATOR_COUNT, WEIGHT_BYTES,
 };
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -40,6 +41,7 @@ fn main() -> ! {
     let mut i = 0;
     let mut last = Instant::now();
     const MAGIC: &[u8; 4] = b"MCU4";
+    let mut profile = false;
     loop {
         if let Ok(b) = usb.read_byte() {
             if last.elapsed().as_millis() > 2000 {
@@ -47,7 +49,10 @@ fn main() -> ! {
             }
             last = Instant::now();
             if i < MAGIC.len() {
-                i = if b == MAGIC[i] {
+                if i == 3 {
+                    profile = b == b'P';
+                }
+                i = if b == MAGIC[i] || (i == 3 && profile) {
                     i + 1
                 } else {
                     usize::from(b == MAGIC[0])
@@ -62,14 +67,27 @@ fn main() -> ! {
             }
             i = 0;
             let start = Instant::now();
-            let scores = run_preloaded::<Vector>(tmp, model).unwrap();
-            let mut out = [0; 8 + CLASSES];
-            out[..4].copy_from_slice(MAGIC);
+            let mut out = [0; 8 + CLASSES + 5 * OPERATOR_COUNT];
+            let scores = if profile {
+                let mut last = start;
+                run_profiled::<Vector>(tmp, model, |index, kind| {
+                    let now = Instant::now();
+                    let offset = 8 + CLASSES + 5 * index;
+                    out[offset] = kind as u8;
+                    out[offset + 1..offset + 5]
+                        .copy_from_slice(&(last.elapsed().as_micros() as u32).to_le_bytes());
+                    last = now;
+                })
+                .unwrap()
+            } else {
+                run_preloaded::<Vector>(tmp, model).unwrap()
+            };
+            out[..4].copy_from_slice(if profile { b"MCUP" } else { MAGIC });
             out[4..8].copy_from_slice(&(start.elapsed().as_micros() as u32).to_le_bytes());
-            for (dst, &x) in out[8..].iter_mut().zip(scores) {
+            for (dst, &x) in out[8..8 + CLASSES].iter_mut().zip(scores) {
                 *dst = x as u8;
             }
-            let _ = usb.write(&out);
+            let _ = usb.write(if profile { &out } else { &out[..8 + CLASSES] });
         }
     }
 }

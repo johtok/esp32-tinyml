@@ -119,10 +119,35 @@ pub fn run_preloaded<'a, K: Dot>(
     arena: &'a mut [i8],
     weights: &[u8; WEIGHT_BYTES],
 ) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
+    run_profiled::<K>(arena, weights, |_, _| {})
+}
+
+/// Operator categories for platform timing and tracing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OperatorKind {
+    Pad,
+    Pointwise,
+    Depthwise,
+    Spatial,
+    Add,
+    Average,
+}
+
+/// Fixed graph operator count after folding no-op nodes.
+pub const OPERATOR_COUNT: usize = graph::OPS.len();
+
+/// Like `run_preloaded`, with a callback after every completed operator.
+/// Keep the callback small if using its timestamps to measure operator latency.
+pub fn run_profiled<'a, K: Dot>(
+    arena: &'a mut [i8],
+    weights: &[u8; WEIGHT_BYTES],
+    mut completed: impl FnMut(usize, OperatorKind),
+) -> Result<&'a [i8; CLASSES], ArenaTooSmall> {
     if arena.len() < ARENA_BYTES {
         return Err(ArenaTooSmall);
     }
-    for op in &graph::OPS {
+    for (index, op) in graph::OPS.iter().enumerate() {
         match *op {
             Op::Pad(a, b, top, left, zp) => {
                 let (src, _, dst) = buffers(arena, a, a, b);
@@ -154,6 +179,17 @@ pub fn run_preloaded<'a, K: Dot>(
                 }
             }
         }
+        completed(
+            index,
+            match op {
+                Op::Pad(..) => OperatorKind::Pad,
+                Op::Conv(_, _, x) if x.depthwise => OperatorKind::Depthwise,
+                Op::Conv(_, _, x) if x.kh == 1 && x.kw == 1 => OperatorKind::Pointwise,
+                Op::Conv(..) => OperatorKind::Spatial,
+                Op::Add(..) => OperatorKind::Add,
+                Op::Average(..) => OperatorKind::Average,
+            },
+        );
     }
     let off = graph::OUTPUT_T.0;
     Ok(arena[off..off + CLASSES].try_into().unwrap())
@@ -198,18 +234,72 @@ fn read_word(bytes: &[u8], i: usize) -> i32 {
     i32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
 }
 
-fn conv<K: Dot>(a: T, b: T, src: &[i8], dst: &mut [i8], x: &Conv, bytes: &[u8]) {
-    let row = x.kh * x.kw * a.3;
-    let w = &bytes[x.w..x.w + row * if x.depthwise { 1 } else { b.3 }];
-    let q = &bytes[x.q..x.q + b.3 * 12];
+/// NHWC channel tiles read adjacent bytes from each tap, rather than one byte
+/// per cache line. The packaged graph uses channel counts divisible by eight.
+fn depthwise8(a: T, b: T, src: &[i8], dst: &mut [i8], x: &Conv, w: &[u8], q: &[u8]) {
+    const TILE: usize = 8;
     for (y, outrow) in dst.chunks_exact_mut(b.2 * b.3).enumerate() {
         for (col, out) in outrow.chunks_exact_mut(b.3).enumerate() {
             let start = (y * x.sy * a.2 + col * x.sx) * a.3;
-            if !x.depthwise && x.kh == 1 && x.kw == 1 {
-                let v = &src[start..start + a.3];
+            for (group, slots) in out.chunks_exact_mut(TILE).enumerate() {
+                let c = group * TILE;
+                let params = &q[c * 12..(c + TILE) * 12];
+                let mut acc = core::array::from_fn::<_, TILE, _>(|i| read_word(params, i * 12));
+                for dy in 0..x.kh {
+                    let pixel = start + dy * a.2 * a.3 + c;
+                    let offset = dy * x.kw * a.3 + c;
+                    for dx in 0..x.kw {
+                        let k = dx * a.3;
+                        let input: &[i8; TILE] = src[pixel + k..][..TILE].try_into().unwrap();
+                        let filter: &[u8; TILE] = w[offset + k..][..TILE].try_into().unwrap();
+                        for lane in 0..TILE {
+                            acc[lane] += i32::from(input[lane]) * i32::from(filter[lane] as i8);
+                        }
+                    }
+                }
+                for ((slot, sum), p) in slots.iter_mut().zip(acc).zip(params.chunks_exact(12)) {
+                    *slot = clamp(
+                        mul_q(sum, read_word(p, 4), read_word(p, 8)) + x.zero,
+                        x.lo,
+                        x.hi,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn conv<K: Dot>(a: T, b: T, src: &[i8], dst: &mut [i8], x: &Conv, bytes: &[u8]) {
+    let row = x.kh * x.kw * a.3;
+    let padded = row.next_multiple_of(16);
+    let w = &bytes[x.w..x.w + if x.depthwise { row } else { padded * b.3 }];
+    let q = &bytes[x.q..x.q + b.3 * 12];
+    if x.depthwise && b.3 % 8 == 0 {
+        depthwise8(a, b, src, dst, x, w, q);
+        return;
+    }
+    for (y, outrow) in dst.chunks_exact_mut(b.2 * b.3).enumerate() {
+        for (col, out) in outrow.chunks_exact_mut(b.3).enumerate() {
+            let start = (y * x.sy * a.2 + col * x.sx) * a.3;
+            if !x.depthwise {
+                // The only spatial convolution and all unaligned pointwise
+                // convolutions in this checkpoint fit within a 128-byte tile.
+                #[repr(C, align(16))]
+                struct Patch([i8; 128]);
+                let mut patch = Patch([0; 128]);
+                let v = if x.kh == 1 && x.kw == 1 && padded == row {
+                    &src[start..start + row]
+                } else {
+                    let n = x.kw * a.3;
+                    for dy in 0..x.kh {
+                        let offset = start + dy * a.2 * a.3;
+                        patch.0[dy * n..(dy + 1) * n].copy_from_slice(&src[offset..offset + n]);
+                    }
+                    &patch.0[..padded]
+                };
                 for ((slot, w), q) in out
                     .iter_mut()
-                    .zip(w.chunks_exact(a.3))
+                    .zip(w.chunks_exact(padded))
                     .zip(q.chunks_exact(12))
                 {
                     let acc = read_word(q, 0) + K::dot(w, v);
@@ -226,15 +316,9 @@ fn conv<K: Dot>(a: T, b: T, src: &[i8], dst: &mut [i8], x: &Conv, bytes: &[u8]) 
                 for dy in 0..x.kh {
                     let pixel = start + dy * a.2 * a.3;
                     let offset = dy * x.kw * a.3;
-                    if x.depthwise {
-                        for dx in 0..x.kw {
-                            let i = dx * a.3 + co;
-                            acc += src[pixel + i] as i32 * w[offset + i] as i8 as i32;
-                        }
-                    } else {
-                        let offset = co * row + offset;
-                        let n = x.kw * a.3;
-                        acc += K::dot(&w[offset..offset + n], &src[pixel..pixel + n]);
+                    for dx in 0..x.kw {
+                        let i = dx * a.3 + co;
+                        acc += src[pixel + i] as i32 * w[offset + i] as i8 as i32;
                     }
                 }
                 *slot = clamp(
